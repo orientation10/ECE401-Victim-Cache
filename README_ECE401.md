@@ -275,17 +275,10 @@ gradually.
 
 ## Repository
 
-The final repository URL will be added here before submission:
-
-```text
-TODO: add team repository URL
-
-```
+[View the ECE 401 Victim Cache project on GitHub](https://github.com/orientation10/ECE401-Victim-Cache)
 
 ## Team Contributions
 
-Complete this section before submission:
-
-- Team member 1: TODO
-- Team member 2: TODO
-- Team member 3: TODO
+- **Zhuoran Liu** reviewed Jouppi’s paper and developed the victim-cache design and gem5 integration.
+- **Shuangshi Qi** prepared the conflict workloads, ran the parameter sweep, and generated the performance and memory-traffic plots.
+- **Zexuan Li** validated the RV64 gem5 setup on WSL2 and contributed to the final report and presentation.
