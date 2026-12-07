@@ -1,0 +1,1867 @@
+From fc95777225b6ef9b6bc7ba907aaf1b7b9bdb1451 Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 21:25:01 -0500
+Subject: [PATCH 01/13] configs: add RISC-V direct-mapped cache baseline
+
+---
+ configs/ece401/baseline_riscv.py | 85 ++++++++++++++++++++++++++++++++
+ configs/ece401/caches.py         | 32 ++++++++++++
+ 2 files changed, 117 insertions(+)
+ create mode 100644 configs/ece401/baseline_riscv.py
+ create mode 100644 configs/ece401/caches.py
+
+diff --git a/configs/ece401/baseline_riscv.py b/configs/ece401/baseline_riscv.py
+new file mode 100644
+index 0000000000..50d39c92e5
+--- /dev/null
++++ b/configs/ece401/baseline_riscv.py
+@@ -0,0 +1,85 @@
++# Copyright (c) 2015 Jason Power
++# All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions are
++# met: redistributions of source code must retain the above copyright
++# notice, this list of conditions and the following disclaimer;
++# redistributions in binary form must reproduce the above copyright
++# notice, this list of conditions and the following disclaimer in the
++# documentation and/or other materials provided with the distribution;
++# neither the name of the copyright holders nor the names of its
++# contributors may be used to endorse or promote products derived from
++# this software without specific prior written permission.
++#
++# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++"""
++This is the RISCV equivalent to `simple.py` (which is designed to run using the
++X86 ISA). More detailed documentation can be found in `simple.py`.
++"""
++
++import m5
++from m5.objects import *
++from caches import L1ICache, L1DCache
++
++system = System()
++
++system.clk_domain = SrcClockDomain()
++system.clk_domain.clock = "1GHz"
++system.clk_domain.voltage_domain = VoltageDomain()
++
++system.mem_mode = "timing"
++system.mem_ranges = [AddrRange("512MiB")]
++system.cache_line_size = 16
++system.cpu = RiscvTimingSimpleCPU()
++
++system.membus = SystemXBar()
++
++system.cpu.icache = L1ICache()
++system.cpu.dcache = L1DCache()
++
++system.cpu.icache.connect_cpu(system.cpu)
++system.cpu.dcache.connect_cpu(system.cpu)
++
++system.cpu.icache.connect_bus(system.membus)
++system.cpu.dcache.connect_bus(system.membus)
++system.cpu.createInterruptController()
++
++system.mem_ctrl = MemCtrl()
++system.mem_ctrl.dram = DDR3_1600_8x8()
++system.mem_ctrl.dram.range = system.mem_ranges[0]
++system.mem_ctrl.port = system.membus.mem_side_ports
++
++system.system_port = system.membus.cpu_side_ports
++
++thispath = os.path.dirname(os.path.realpath(__file__))
++binary = os.path.join(
++    thispath,
++    "../../",
++    "tests/test-progs/hello/bin/riscv/linux/hello",
++)
++
++system.workload = SEWorkload.init_compatible(binary)
++
++process = Process()
++process.cmd = [binary]
++system.cpu.workload = process
++system.cpu.createThreads()
++
++root = Root(full_system=False, system=system)
++m5.instantiate()
++
++print(f"Beginning simulation!")
++exit_event = m5.simulate()
++print(f"Exiting @ tick {m5.curTick()} because {exit_event.getCause()}")
+diff --git a/configs/ece401/caches.py b/configs/ece401/caches.py
+new file mode 100644
+index 0000000000..baffae20d3
+--- /dev/null
++++ b/configs/ece401/caches.py
+@@ -0,0 +1,32 @@
++from m5.objects import Cache
++
++
++class L1Cache(Cache):
++    """Base class for the direct-mapped L1 caches."""
++
++    size = "4KiB"
++    assoc = 1
++
++    tag_latency = 1
++    data_latency = 1
++    response_latency = 1
++
++    mshrs = 4
++    tgts_per_mshr = 20
++
++    def connect_bus(self, bus):
++        self.mem_side = bus.cpu_side_ports
++
++
++class L1ICache(L1Cache):
++    """Direct-mapped L1 instruction cache."""
++
++    def connect_cpu(self, cpu):
++        self.cpu_side = cpu.icache_port
++
++
++class L1DCache(L1Cache):
++    """Direct-mapped L1 data cache."""
++
++    def connect_cpu(self, cpu):
++        self.cpu_side = cpu.dcache_port
+-- 
+2.54.0 (Apple Git-157)
+
+
+From dbe6648a9c146777296d97abe12ac74d58a14661 Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 21:37:13 -0500
+Subject: [PATCH 02/13] tests: add direct-mapped cache conflict workload
+
+---
+ configs/ece401/baseline_riscv.py |  5 +++++
+ workloads/ece401/conflict_test.c | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+ create mode 100644 workloads/ece401/conflict_test.c
+
+diff --git a/configs/ece401/baseline_riscv.py b/configs/ece401/baseline_riscv.py
+index 50d39c92e5..90dc7c1564 100644
+--- a/configs/ece401/baseline_riscv.py
++++ b/configs/ece401/baseline_riscv.py
+@@ -30,6 +30,8 @@ X86 ISA). More detailed documentation can be found in `simple.py`.
+ """
+ 
+ import m5
++import os
++import sys
+ from m5.objects import *
+ from caches import L1ICache, L1DCache
+ 
+@@ -70,6 +72,9 @@ binary = os.path.join(
+     "tests/test-progs/hello/bin/riscv/linux/hello",
+ )
+ 
++if len(sys.argv) > 1:
++    binary = os.path.abspath(sys.argv[1])
++
+ system.workload = SEWorkload.init_compatible(binary)
+ 
+ process = Process()
+diff --git a/workloads/ece401/conflict_test.c b/workloads/ece401/conflict_test.c
+new file mode 100644
+index 0000000000..bed7a5c322
+--- /dev/null
++++ b/workloads/ece401/conflict_test.c
+@@ -0,0 +1,31 @@
++
++#define CACHE_SIZE_BYTES 4096
++#define ITERATIONS 100000
++
++/*
++ * The array is aligned to the 4 KiB L1 D-cache size.
++ * Elements at offsets 0 and 4096 map to the same cache index.
++ */
++__attribute__((aligned(CACHE_SIZE_BYTES)))
++volatile unsigned char conflict_data[CACHE_SIZE_BYTES * 2];
++
++static __attribute__((noreturn)) void exit_program(int code)
++{
++    register long a0 asm("a0") = code;
++    register long a7 asm("a7") = 93;
++
++    asm volatile("ecall" : : "r"(a0), "r"(a7) : "memory");
++    __builtin_unreachable();
++}
++
++void _start(void)
++{
++    unsigned long sum = 0;
++
++    for (unsigned long i = 0; i < ITERATIONS; i++) {
++        sum += conflict_data[0];
++        sum += conflict_data[CACHE_SIZE_BYTES];
++    }
++
++    exit_program((int)(sum & 0xff));
++}
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 8b1b4c0963a073ce1f4e244e3e3f831533efe527 Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 21:38:45 -0500
+Subject: [PATCH 03/13] configs: ignore ECE 401 generated artifacts
+
+---
+ .gitignore | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index 6f383a1a3c..23cd1e398f 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -38,3 +38,8 @@ configs/dram/lowp_sweep.cfg
+ .vscode
+ typings
+ .DS_Store
++# ECE 401 generated artifacts
++/results/
++/configs/ece401/*.backup
++/workloads/ece401/conflict_test
++/workloads/ece401/*.backup
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 05f13cdb9a33d037bce21915e95c319741cefd4d Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 21:55:02 -0500
+Subject: [PATCH 04/13] configs: add one-entry victim cache prototype
+
+---
+ configs/ece401/caches.py       | 23 +++++++-
+ configs/ece401/victim_riscv.py | 98 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 120 insertions(+), 1 deletion(-)
+ create mode 100644 configs/ece401/victim_riscv.py
+
+diff --git a/configs/ece401/caches.py b/configs/ece401/caches.py
+index baffae20d3..c481bf1166 100644
+--- a/configs/ece401/caches.py
++++ b/configs/ece401/caches.py
+@@ -13,7 +13,6 @@ class L1Cache(Cache):
+ 
+     mshrs = 4
+     tgts_per_mshr = 20
+-
+     def connect_bus(self, bus):
+         self.mem_side = bus.cpu_side_ports
+ 
+@@ -30,3 +29,25 @@ class L1DCache(L1Cache):
+ 
+     def connect_cpu(self, cpu):
+         self.cpu_side = cpu.dcache_port
++
++
++class VictimCache(Cache):
++    """Small fully-associative cache for displaced L1 blocks."""
++
++    size = "16B"
++    assoc = 1
++
++    tag_latency = 1
++    data_latency = 1
++    response_latency = 1
++
++    mshrs = 4
++    tgts_per_mshr = 20
++
++    clusivity = "mostly_excl"
++
++    def connect_cpu_side_bus(self, bus):
++        self.cpu_side = bus.mem_side_ports
++
++    def connect_mem_side_bus(self, bus):
++        self.mem_side = bus.cpu_side_ports
+diff --git a/configs/ece401/victim_riscv.py b/configs/ece401/victim_riscv.py
+new file mode 100644
+index 0000000000..53960105f5
+--- /dev/null
++++ b/configs/ece401/victim_riscv.py
+@@ -0,0 +1,98 @@
++# Copyright (c) 2015 Jason Power
++# All rights reserved.
++#
++# Redistribution and use in source and binary forms, with or without
++# modification, are permitted provided that the following conditions are
++# met: redistributions of source code must retain the above copyright
++# notice, this list of conditions and the following disclaimer;
++# redistributions in binary form must reproduce the above copyright
++# notice, this list of conditions and the following disclaimer in the
++# documentation and/or other materials provided with the distribution;
++# neither the name of the copyright holders nor the names of its
++# contributors may be used to endorse or promote products derived from
++# this software without specific prior written permission.
++#
++# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++# "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++# LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++# A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++# OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++# LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++# DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++# THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++# (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++# OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++
++"""
++This is the RISCV equivalent to `simple.py` (which is designed to run using the
++X86 ISA). More detailed documentation can be found in `simple.py`.
++"""
++
++import m5
++import os
++import sys
++from m5.objects import *
++from caches import L1ICache, L1DCache, VictimCache
++
++system = System()
++
++system.clk_domain = SrcClockDomain()
++system.clk_domain.clock = "1GHz"
++system.clk_domain.voltage_domain = VoltageDomain()
++
++system.mem_mode = "timing"
++system.mem_ranges = [AddrRange("512MiB")]
++system.cache_line_size = 16
++system.cpu = RiscvTimingSimpleCPU()
++system.l1_to_victim_bus = L2XBar()
++system.membus = SystemXBar()
++
++system.cpu.dcache = L1DCache()
++system.victim_cache = VictimCache()
++system.cpu.icache = L1ICache()
++system.cpu.dcache = L1DCache()
++system.victim_cache = VictimCache()
++system.cpu.icache.writeback_clean = True
++system.cpu.dcache.writeback_clean = True
++system.cpu.icache.connect_cpu(system.cpu)
++system.cpu.dcache.connect_cpu(system.cpu)
++
++system.cpu.icache.connect_bus(system.l1_to_victim_bus)
++system.cpu.dcache.connect_bus(system.l1_to_victim_bus)
++
++system.victim_cache.connect_cpu_side_bus(system.l1_to_victim_bus)
++system.victim_cache.connect_mem_side_bus(system.membus)
++
++system.cpu.createInterruptController()
++
++system.mem_ctrl = MemCtrl()
++system.mem_ctrl.dram = DDR3_1600_8x8()
++system.mem_ctrl.dram.range = system.mem_ranges[0]
++system.mem_ctrl.port = system.membus.mem_side_ports
++
++system.system_port = system.membus.cpu_side_ports
++
++thispath = os.path.dirname(os.path.realpath(__file__))
++binary = os.path.join(
++    thispath,
++    "../../",
++    "tests/test-progs/hello/bin/riscv/linux/hello",
++)
++
++if len(sys.argv) > 1:
++    binary = os.path.abspath(sys.argv[1])
++
++system.workload = SEWorkload.init_compatible(binary)
++
++process = Process()
++process.cmd = [binary]
++system.cpu.workload = process
++system.cpu.createThreads()
++
++root = Root(full_system=False, system=system)
++m5.instantiate()
++
++print(f"Beginning simulation!")
++exit_event = m5.simulate()
++print(f"Exiting @ tick {m5.curTick()} because {exit_event.getCause()}")
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 585ceee2b33aaadf02811fb513e9cb89144530ec Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 21:59:16 -0500
+Subject: [PATCH 05/13] tests: add dirty cache conflict workload
+
+---
+ .gitignore                             |  2 +-
+ workloads/ece401/conflict_write_test.c | 29 ++++++++++++++++++++++++++
+ 2 files changed, 30 insertions(+), 1 deletion(-)
+ create mode 100644 workloads/ece401/conflict_write_test.c
+
+diff --git a/.gitignore b/.gitignore
+index 23cd1e398f..43d69938e9 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -41,5 +41,5 @@ typings
+ # ECE 401 generated artifacts
+ /results/
+ /configs/ece401/*.backup
+-/workloads/ece401/conflict_test
++/workloads/ece401/*_test
+ /workloads/ece401/*.backup
+diff --git a/workloads/ece401/conflict_write_test.c b/workloads/ece401/conflict_write_test.c
+new file mode 100644
+index 0000000000..1375594aba
+--- /dev/null
++++ b/workloads/ece401/conflict_write_test.c
+@@ -0,0 +1,29 @@
++#define CACHE_SIZE_BYTES 4096
++#define ITERATIONS 100000
++
++/*
++ * These two bytes are exactly one 4 KiB cache apart, so they map
++ * to the same index in the direct-mapped L1 data cache.
++ */
++__attribute__((aligned(CACHE_SIZE_BYTES)))
++volatile unsigned char conflict_data[CACHE_SIZE_BYTES * 2];
++
++static __attribute__((noreturn)) void exit_program(int code)
++{
++    register long a0 asm("a0") = code;
++    register long a7 asm("a7") = 93;
++    asm volatile("ecall" : : "r"(a0), "r"(a7) : "memory");
++    __builtin_unreachable();
++}
++
++void _start(void)
++{
++    for (unsigned long i = 0; i < ITERATIONS; i++) {
++        conflict_data[0] = (unsigned char)i;
++        conflict_data[CACHE_SIZE_BYTES] = (unsigned char)(i + 1);
++    }
++
++    exit_program(
++        (int)(conflict_data[0] + conflict_data[CACHE_SIZE_BYTES])
++    );
++}
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 28d0d57c1cd91ec725f1c63b0d25c65973e631bf Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:03:32 -0500
+Subject: [PATCH 06/13] configs: parameterize victim cache entries
+
+---
+ configs/ece401/victim_riscv.py | 35 +++++++++++++++++++++++++++++-----
+ 1 file changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/configs/ece401/victim_riscv.py b/configs/ece401/victim_riscv.py
+index 53960105f5..e17612f456 100644
+--- a/configs/ece401/victim_riscv.py
++++ b/configs/ece401/victim_riscv.py
+@@ -30,8 +30,8 @@ X86 ISA). More detailed documentation can be found in `simple.py`.
+ """
+ 
+ import m5
++import argparse
+ import os
+-import sys
+ from m5.objects import *
+ from caches import L1ICache, L1DCache, VictimCache
+ 
+@@ -74,17 +74,42 @@ system.mem_ctrl.port = system.membus.mem_side_ports
+ system.system_port = system.membus.cpu_side_ports
+ 
+ thispath = os.path.dirname(os.path.realpath(__file__))
+-binary = os.path.join(
++
++default_binary = os.path.join(
+     thispath,
+     "../../",
+     "tests/test-progs/hello/bin/riscv/linux/hello",
+ )
+ 
+-if len(sys.argv) > 1:
+-    binary = os.path.abspath(sys.argv[1])
++parser = argparse.ArgumentParser(
++    description="ECE 401 RISC-V system with a configurable victim cache"
++)
+ 
+-system.workload = SEWorkload.init_compatible(binary)
++parser.add_argument(
++    "binary",
++    nargs="?",
++    default=default_binary,
++    help="RISC-V workload binary",
++)
++
++parser.add_argument(
++    "--victim-entries",
++    type=int,
++    default=1,
++    help="Number of fully-associative victim-cache entries",
++)
+ 
++args = parser.parse_args()
++
++if args.victim_entries < 1:
++    parser.error("--victim-entries must be at least 1")
++
++binary = os.path.abspath(args.binary)
++
++system.victim_cache.size = f"{args.victim_entries * 16}B"
++system.victim_cache.assoc = args.victim_entries
++
++system.workload = SEWorkload.init_compatible(binary)
+ process = Process()
+ process.cmd = [binary]
+ system.cpu.workload = process
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 8628d0f1f534ca8845a31f718acf1913a817dd08 Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:05:38 -0500
+Subject: [PATCH 07/13] tests: add configurable conflict-set workload
+
+---
+ workloads/ece401/conflict_set_test.c | 41 ++++++++++++++++++++++++++++
+ 1 file changed, 41 insertions(+)
+ create mode 100644 workloads/ece401/conflict_set_test.c
+
+diff --git a/workloads/ece401/conflict_set_test.c b/workloads/ece401/conflict_set_test.c
+new file mode 100644
+index 0000000000..e23b316532
+--- /dev/null
++++ b/workloads/ece401/conflict_set_test.c
+@@ -0,0 +1,41 @@
++#define CACHE_SIZE_BYTES 4096
++#define ITERATIONS 20000
++
++#ifndef CONFLICT_BLOCKS
++#define CONFLICT_BLOCKS 5
++#endif
++
++/*
++ * Every accessed byte is exactly one 4 KiB cache apart.
++ * Therefore, all blocks map to the same index in the 4 KiB
++ * direct-mapped L1 data cache.
++ */
++__attribute__((aligned(CACHE_SIZE_BYTES)))
++volatile unsigned char conflict_data[
++    CACHE_SIZE_BYTES * CONFLICT_BLOCKS
++];
++
++static __attribute__((noreturn)) void exit_program(int code)
++{
++    register long a0 asm("a0") = code;
++    register long a7 asm("a7") = 93;
++    asm volatile("ecall" : : "r"(a0), "r"(a7) : "memory");
++    __builtin_unreachable();
++}
++
++void _start(void)
++{
++    unsigned long sum = 0;
++
++    for (unsigned long iteration = 0;
++         iteration < ITERATIONS;
++         iteration++) {
++        for (unsigned long block = 0;
++             block < CONFLICT_BLOCKS;
++             block++) {
++            sum += conflict_data[block * CACHE_SIZE_BYTES];
++        }
++    }
++
++    exit_program((int)(sum & 0xff));
++}
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 3f9b0e8e2e47b6a2e86dea0b909007bc0966adeb Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:10:25 -0500
+Subject: [PATCH 08/13] scripts: automate victim cache conflict sweep
+
+---
+ scripts/ece401/run_conflict_sweep.py | 246 +++++++++++++++++++++++++++
+ 1 file changed, 246 insertions(+)
+ create mode 100755 scripts/ece401/run_conflict_sweep.py
+
+diff --git a/scripts/ece401/run_conflict_sweep.py b/scripts/ece401/run_conflict_sweep.py
+new file mode 100755
+index 0000000000..d1a5b166ae
+--- /dev/null
++++ b/scripts/ece401/run_conflict_sweep.py
+@@ -0,0 +1,246 @@
++#!/usr/bin/env python3
++
++import csv
++import subprocess
++from pathlib import Path
++
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++
++GEM5 = REPO_ROOT / "build/RISCV/gem5.opt"
++BASELINE_CONFIG = REPO_ROOT / "configs/ece401/baseline_riscv.py"
++VICTIM_CONFIG = REPO_ROOT / "configs/ece401/victim_riscv.py"
++
++WORKLOAD_SOURCE = (
++    REPO_ROOT / "workloads/ece401/conflict_set_test.c"
++)
++WORKLOAD_DIRECTORY = REPO_ROOT / "workloads/ece401"
++
++RESULTS_DIRECTORY = (
++    REPO_ROOT / "results/ece401_conflict_sweep"
++)
++
++CONFLICT_BLOCK_COUNTS = [2, 3, 5, 9]
++VICTIM_ENTRY_COUNTS = [1, 2, 4, 8]
++
++
++def run_command(command, log_file=None):
++    print("+", " ".join(str(item) for item in command))
++
++    if log_file is None:
++        subprocess.run(command, check=True)
++        return
++
++    with log_file.open("w") as output:
++        subprocess.run(
++            command,
++            check=True,
++            stdout=output,
++            stderr=subprocess.STDOUT,
++        )
++
++
++def compile_workload(block_count):
++    binary = (
++        WORKLOAD_DIRECTORY
++        / f"conflict_set_{block_count}_test"
++    )
++
++    command = [
++        "riscv64-elf-gcc",
++        "-march=rv64gc",
++        "-mabi=lp64d",
++        "-O2",
++        "-nostdlib",
++        "-static",
++        "-msmall-data-limit=0",
++        "-fno-pic",
++        "-Wl,--no-relax",
++        "-Wl,-e,_start",
++        "-Wl,-Ttext=0x10000",
++        f"-DCONFLICT_BLOCKS={block_count}",
++        "-o",
++        binary,
++        WORKLOAD_SOURCE,
++    ]
++
++    run_command(command)
++    return binary
++
++
++def read_stat(stats_file, stat_name):
++    with stats_file.open() as stats:
++        for line in stats:
++            fields = line.split()
++
++            if fields and fields[0] == stat_name:
++                return int(float(fields[1]))
++
++    return 0
++
++
++def collect_results(
++    stats_file,
++    block_count,
++    victim_entries,
++):
++    return {
++        "conflict_blocks": block_count,
++        "victim_entries": victim_entries,
++        "cycles": read_stat(
++            stats_file,
++            "system.cpu.numCycles",
++        ),
++        "l1_dcache_misses": read_stat(
++            stats_file,
++            "system.cpu.dcache.overallMisses::total",
++        ),
++        "victim_hits": read_stat(
++            stats_file,
++            "system.victim_cache.overallHits::total",
++        ),
++        "victim_misses": read_stat(
++            stats_file,
++            "system.victim_cache.overallMisses::total",
++        ),
++        "memory_bus_packets": read_stat(
++            stats_file,
++            "system.membus.pktCount::total",
++        ),
++    }
++
++
++def run_simulation(
++    binary,
++    block_count,
++    victim_entries,
++):
++    if victim_entries == 0:
++        label = "baseline"
++        config = BASELINE_CONFIG
++        extra_arguments = []
++    else:
++        label = f"victim_{victim_entries}"
++        config = VICTIM_CONFIG
++        extra_arguments = [
++            "--victim-entries",
++            str(victim_entries),
++        ]
++
++    output_directory = (
++        RESULTS_DIRECTORY
++        / f"blocks_{block_count}_{label}"
++    )
++    output_directory.mkdir(parents=True, exist_ok=True)
++
++    command = [
++        GEM5,
++        "-d",
++        output_directory,
++        config,
++        binary,
++        *extra_arguments,
++    ]
++
++    run_command(
++        command,
++        output_directory / "run.log",
++    )
++
++    return collect_results(
++        output_directory / "stats.txt",
++        block_count,
++        victim_entries,
++    )
++
++
++def write_csv(rows):
++    csv_file = RESULTS_DIRECTORY / "summary.csv"
++
++    field_names = [
++        "conflict_blocks",
++        "victim_entries",
++        "cycles",
++        "l1_dcache_misses",
++        "victim_hits",
++        "victim_misses",
++        "memory_bus_packets",
++    ]
++
++    with csv_file.open("w", newline="") as output:
++        writer = csv.DictWriter(
++            output,
++            fieldnames=field_names,
++        )
++        writer.writeheader()
++        writer.writerows(rows)
++
++    return csv_file
++
++
++def print_summary(rows):
++    heading = (
++        "blocks  entries      cycles"
++        "   victim_hits   memory_packets"
++    )
++    print()
++    print(heading)
++    print("-" * len(heading))
++
++    for row in rows:
++        print(
++            f"{row['conflict_blocks']:>6}"
++            f"{row['victim_entries']:>9}"
++            f"{row['cycles']:>12}"
++            f"{row['victim_hits']:>14}"
++            f"{row['memory_bus_packets']:>17}"
++        )
++
++
++def main():
++    required_files = [
++        GEM5,
++        BASELINE_CONFIG,
++        VICTIM_CONFIG,
++        WORKLOAD_SOURCE,
++    ]
++
++    for required_file in required_files:
++        if not required_file.exists():
++            raise FileNotFoundError(
++                f"Required file not found: {required_file}"
++            )
++
++    RESULTS_DIRECTORY.mkdir(parents=True, exist_ok=True)
++
++    rows = []
++
++    for block_count in CONFLICT_BLOCK_COUNTS:
++        binary = compile_workload(block_count)
++
++        rows.append(
++            run_simulation(
++                binary,
++                block_count,
++                victim_entries=0,
++            )
++        )
++
++        for victim_entries in VICTIM_ENTRY_COUNTS:
++            rows.append(
++                run_simulation(
++                    binary,
++                    block_count,
++                    victim_entries,
++                )
++            )
++
++    csv_file = write_csv(rows)
++    print_summary(rows)
++
++    print()
++    print(f"CSV written to: {csv_file}")
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.54.0 (Apple Git-157)
+
+
+From c577f7967b70529f252fda0748594eb1c7c63cf6 Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:14:54 -0500
+Subject: [PATCH 09/13] scripts: plot victim cache sweep results
+
+---
+ .gitignore                            |   1 +
+ scripts/ece401/plot_conflict_sweep.py | 209 ++++++++++++++++++++++++++
+ 2 files changed, 210 insertions(+)
+ create mode 100755 scripts/ece401/plot_conflict_sweep.py
+
+diff --git a/.gitignore b/.gitignore
+index 43d69938e9..a4b615bc0c 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -39,6 +39,7 @@ configs/dram/lowp_sweep.cfg
+ typings
+ .DS_Store
+ # ECE 401 generated artifacts
++/.venv/
+ /results/
+ /configs/ece401/*.backup
+ /workloads/ece401/*_test
+diff --git a/scripts/ece401/plot_conflict_sweep.py b/scripts/ece401/plot_conflict_sweep.py
+new file mode 100755
+index 0000000000..551b34593b
+--- /dev/null
++++ b/scripts/ece401/plot_conflict_sweep.py
+@@ -0,0 +1,209 @@
++#!/usr/bin/env python3
++
++import csv
++from pathlib import Path
++
++import matplotlib
++
++matplotlib.use("Agg")
++
++import matplotlib.pyplot as plt
++
++
++REPO_ROOT = Path(__file__).resolve().parents[2]
++
++RESULTS_DIRECTORY = (
++    REPO_ROOT / "results/ece401_conflict_sweep"
++)
++CSV_FILE = RESULTS_DIRECTORY / "summary.csv"
++
++PNG_FILE = RESULTS_DIRECTORY / "victim_cache_sweep.png"
++PDF_FILE = RESULTS_DIRECTORY / "victim_cache_sweep.pdf"
++
++ENTRY_COUNTS = [0, 1, 2, 4, 8]
++ENTRY_LABELS = ["Baseline", "1", "2", "4", "8"]
++
++
++def read_results():
++    grouped_rows = {}
++
++    with CSV_FILE.open(newline="") as input_file:
++        reader = csv.DictReader(input_file)
++
++        for row in reader:
++            block_count = int(row["conflict_blocks"])
++            victim_entries = int(row["victim_entries"])
++
++            converted_row = {
++                "conflict_blocks": block_count,
++                "victim_entries": victim_entries,
++                "cycles": int(row["cycles"]),
++                "l1_dcache_misses": int(
++                    row["l1_dcache_misses"]
++                ),
++                "victim_hits": int(row["victim_hits"]),
++                "victim_misses": int(row["victim_misses"]),
++                "memory_bus_packets": int(
++                    row["memory_bus_packets"]
++                ),
++            }
++
++            grouped_rows.setdefault(
++                block_count,
++                {},
++            )[victim_entries] = converted_row
++
++    return grouped_rows
++
++
++def validate_results(grouped_rows):
++    if not grouped_rows:
++        raise ValueError(f"No experiment rows found in {CSV_FILE}")
++
++    for block_count, rows_by_entry in grouped_rows.items():
++        missing_entries = [
++            entry_count
++            for entry_count in ENTRY_COUNTS
++            if entry_count not in rows_by_entry
++        ]
++
++        if missing_entries:
++            raise ValueError(
++                f"Missing victim-cache entries "
++                f"{missing_entries} for "
++                f"{block_count} conflict blocks"
++            )
++
++
++def plot_results(grouped_rows):
++    figure, axes = plt.subplots(
++        1,
++        2,
++        figsize=(13, 5.2),
++    )
++
++    speedup_axis = axes[0]
++    traffic_axis = axes[1]
++
++    x_positions = list(range(len(ENTRY_COUNTS)))
++
++    for block_count in sorted(grouped_rows):
++        rows_by_entry = grouped_rows[block_count]
++        baseline_cycles = rows_by_entry[0]["cycles"]
++
++        speedups = [
++            baseline_cycles
++            / rows_by_entry[entry_count]["cycles"]
++            for entry_count in ENTRY_COUNTS
++        ]
++
++        memory_packets = [
++            rows_by_entry[entry_count][
++                "memory_bus_packets"
++            ]
++            for entry_count in ENTRY_COUNTS
++        ]
++
++        label = f"{block_count} conflict blocks"
++
++        speedup_axis.plot(
++            x_positions,
++            speedups,
++            marker="o",
++            linewidth=2,
++            markersize=6,
++            label=label,
++        )
++
++        traffic_axis.plot(
++            x_positions,
++            memory_packets,
++            marker="o",
++            linewidth=2,
++            markersize=6,
++            label=label,
++        )
++
++    speedup_axis.axhline(
++        1.0,
++        color="black",
++        linestyle="--",
++        linewidth=1,
++        label="Baseline performance",
++    )
++
++    speedup_axis.set_title(
++        "Performance Relative to Baseline"
++    )
++    speedup_axis.set_xlabel("Victim-cache entries")
++    speedup_axis.set_ylabel("Speedup")
++    speedup_axis.set_xticks(
++        x_positions,
++        ENTRY_LABELS,
++    )
++    speedup_axis.grid(
++        True,
++        linestyle=":",
++        alpha=0.6,
++    )
++    speedup_axis.legend(fontsize=8)
++
++    traffic_axis.set_title(
++        "Memory-Bus Traffic"
++    )
++    traffic_axis.set_xlabel("Victim-cache entries")
++    traffic_axis.set_ylabel(
++        "Memory-bus packets (log scale)"
++    )
++    traffic_axis.set_xticks(
++        x_positions,
++        ENTRY_LABELS,
++    )
++    traffic_axis.set_yscale("log")
++    traffic_axis.grid(
++        True,
++        which="both",
++        linestyle=":",
++        alpha=0.6,
++    )
++    traffic_axis.legend(fontsize=8)
++
++    figure.suptitle(
++        "Victim Cache Effect on "
++        "Direct-Mapped L1 Conflict Misses",
++        fontsize=14,
++        fontweight="bold",
++    )
++
++    figure.tight_layout(
++        rect=(0, 0, 1, 0.94)
++    )
++
++    figure.savefig(
++        PNG_FILE,
++        dpi=200,
++        bbox_inches="tight",
++    )
++    figure.savefig(
++        PDF_FILE,
++        bbox_inches="tight",
++    )
++
++
++def main():
++    if not CSV_FILE.exists():
++        raise FileNotFoundError(
++            f"Experiment CSV not found: {CSV_FILE}\n"
++            "Run run_conflict_sweep.py first."
++        )
++
++    grouped_rows = read_results()
++    validate_results(grouped_rows)
++    plot_results(grouped_rows)
++
++    print(f"PNG written to: {PNG_FILE}")
++    print(f"PDF written to: {PDF_FILE}")
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 56ba15bd444ffa5b8c1d196bd3d789fc9bf1cb6f Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:45:52 -0500
+Subject: [PATCH 10/13] mem-cache: add exclusive victim cache SimObject
+
+---
+ configs/ece401/caches.py       |  3 +-
+ configs/ece401/victim_riscv.py |  7 ++-
+ src/mem/cache/Cache.py         |  6 +++
+ src/mem/cache/SConscript       |  4 +-
+ src/mem/cache/victim_cache.cc  | 85 ++++++++++++++++++++++++++++++++++
+ src/mem/cache/victim_cache.hh  | 48 +++++++++++++++++++
+ 6 files changed, 147 insertions(+), 6 deletions(-)
+ create mode 100644 src/mem/cache/victim_cache.cc
+ create mode 100644 src/mem/cache/victim_cache.hh
+
+diff --git a/configs/ece401/caches.py b/configs/ece401/caches.py
+index c481bf1166..dec0c505c6 100644
+--- a/configs/ece401/caches.py
++++ b/configs/ece401/caches.py
+@@ -1,4 +1,5 @@
+ from m5.objects import Cache
++from m5.objects import VictimCache as Gem5VictimCache
+ 
+ 
+ class L1Cache(Cache):
+@@ -31,7 +32,7 @@ class L1DCache(L1Cache):
+         self.cpu_side = cpu.dcache_port
+ 
+ 
+-class VictimCache(Cache):
++class ECE401VictimCache(Gem5VictimCache):
+     """Small fully-associative cache for displaced L1 blocks."""
+ 
+     size = "16B"
+diff --git a/configs/ece401/victim_riscv.py b/configs/ece401/victim_riscv.py
+index e17612f456..ed54e5e375 100644
+--- a/configs/ece401/victim_riscv.py
++++ b/configs/ece401/victim_riscv.py
+@@ -33,7 +33,8 @@ import m5
+ import argparse
+ import os
+ from m5.objects import *
+-from caches import L1ICache, L1DCache, VictimCache
++from caches import L1ICache, L1DCache, ECE401VictimCache
++
+ 
+ system = System()
+ 
+@@ -48,11 +49,9 @@ system.cpu = RiscvTimingSimpleCPU()
+ system.l1_to_victim_bus = L2XBar()
+ system.membus = SystemXBar()
+ 
+-system.cpu.dcache = L1DCache()
+-system.victim_cache = VictimCache()
+ system.cpu.icache = L1ICache()
+ system.cpu.dcache = L1DCache()
+-system.victim_cache = VictimCache()
++system.victim_cache = ECE401VictimCache()
+ system.cpu.icache.writeback_clean = True
+ system.cpu.dcache.writeback_clean = True
+ system.cpu.icache.connect_cpu(system.cpu)
+diff --git a/src/mem/cache/Cache.py b/src/mem/cache/Cache.py
+index fdc1d8fc0f..6ad45cc71f 100644
+--- a/src/mem/cache/Cache.py
++++ b/src/mem/cache/Cache.py
+@@ -176,6 +176,12 @@ class Cache(BaseCache):
+     cxx_class = "gem5::Cache"
+ 
+ 
++class VictimCache(Cache):
++    type = "VictimCache"
++    cxx_header = "mem/cache/victim_cache.hh"
++    cxx_class = "gem5::VictimCache"
++
++
+ class NoncoherentCache(BaseCache):
+     type = "NoncoherentCache"
+     cxx_header = "mem/cache/noncoherent_cache.hh"
+diff --git a/src/mem/cache/SConscript b/src/mem/cache/SConscript
+index 248eb6db6e..36869fca31 100644
+--- a/src/mem/cache/SConscript
++++ b/src/mem/cache/SConscript
+@@ -40,11 +40,13 @@
+ Import('*')
+ 
+ SimObject('Cache.py', sim_objects=[
+-    'WriteAllocator', 'BaseCache', 'Cache', 'NoncoherentCache'],
++    'WriteAllocator', 'BaseCache', 'Cache', 'VictimCache',
++    'NoncoherentCache'],
+     enums=['Clusivity'])
+ 
+ Source('base.cc')
+ Source('cache.cc')
++Source('victim_cache.cc')
+ Source('cache_blk.cc')
+ Source('mshr.cc')
+ Source('mshr_queue.cc')
+diff --git a/src/mem/cache/victim_cache.cc b/src/mem/cache/victim_cache.cc
+new file mode 100644
+index 0000000000..4710f061d6
+--- /dev/null
++++ b/src/mem/cache/victim_cache.cc
+@@ -0,0 +1,85 @@
++/*
++ * Copyright (c) 2026 ECE 401 Project Team
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#include "mem/cache/victim_cache.hh"
++
++#include "base/logging.hh"
++
++namespace gem5
++{
++
++VictimCache::VictimCacheStats::VictimCacheStats(VictimCache &cache)
++    : statistics::Group(&cache),
++      ADD_STAT(victimHits, statistics::units::Count::get(),
++               "Upstream cache misses satisfied by the victim cache"),
++      ADD_STAT(victimMisses, statistics::units::Count::get(),
++               "Upstream cache misses not found in the victim cache"),
++      ADD_STAT(insertions, statistics::units::Count::get(),
++               "Blocks displaced from the upstream cache and inserted"),
++      ADD_STAT(swaps, statistics::units::Count::get(),
++               "Victim-cache blocks transferred to the upstream cache")
++{
++}
++
++VictimCache::VictimCache(const VictimCacheParams &p)
++    : Cache(p),
++      victimCacheStats(*this)
++{
++    const auto num_blocks =
++        p.size / p.system->cacheLineSize();
++
++    fatal_if(
++        p.assoc != num_blocks,
++        "%s must be fully associative: assoc=%u, blocks=%llu",
++        name(),
++        p.assoc,
++        static_cast<unsigned long long>(num_blocks)
++    );
++
++    fatal_if(
++        p.clusivity != enums::mostly_excl,
++        "%s must use mostly_excl clusivity",
++        name()
++    );
++}
++
++bool
++VictimCache::access(PacketPtr pkt, CacheBlk *&blk, Cycles &lat,
++                    PacketList &writebacks)
++{
++    const bool incoming_eviction =
++        pkt->cmd == MemCmd::WritebackClean ||
++        pkt->cmd == MemCmd::WritebackDirty;
++
++    const bool upstream_lookup =
++        pkt->fromCache() &&
++        pkt->isRead() &&
++        !incoming_eviction;
++
++    const bool satisfied =
++        Cache::access(pkt, blk, lat, writebacks);
++
++    if (incoming_eviction) {
++        victimCacheStats.insertions++;
++    } else if (upstream_lookup) {
++        if (satisfied) {
++            victimCacheStats.victimHits++;
++            victimCacheStats.swaps++;
++
++            panic_if(
++                blk && blk->isValid(),
++                "%s retained block %#llx after a victim hit",
++                name(),
++                pkt->getAddr()
++            );
++        } else {
++            victimCacheStats.victimMisses++;
++        }
++    }
++
++    return satisfied;
++}
++
++} // namespace gem5
+diff --git a/src/mem/cache/victim_cache.hh b/src/mem/cache/victim_cache.hh
+new file mode 100644
+index 0000000000..face361a4c
+--- /dev/null
++++ b/src/mem/cache/victim_cache.hh
+@@ -0,0 +1,48 @@
++/*
++ * Copyright (c) 2026 ECE 401 Project Team
++ * SPDX-License-Identifier: BSD-3-Clause
++ */
++
++#ifndef __MEM_CACHE_VICTIM_CACHE_HH__
++#define __MEM_CACHE_VICTIM_CACHE_HH__
++
++#include "base/statistics.hh"
++#include "mem/cache/cache.hh"
++#include "params/VictimCache.hh"
++
++namespace gem5
++{
++
++/**
++ * A small fully-associative exclusive cache that stores blocks displaced
++ * from an upstream direct-mapped cache.
++ *
++ * On a hit, ownership of the block is transferred back to the upstream
++ * cache. The block displaced from the upstream cache can then be inserted
++ * into this cache, implementing the victim-cache swap operation.
++ */
++class VictimCache : public Cache
++{
++  protected:
++    struct VictimCacheStats : public statistics::Group
++    {
++        explicit VictimCacheStats(VictimCache &cache);
++
++        statistics::Scalar victimHits;
++        statistics::Scalar victimMisses;
++        statistics::Scalar insertions;
++        statistics::Scalar swaps;
++    };
++
++    VictimCacheStats victimCacheStats;
++
++    bool access(PacketPtr pkt, CacheBlk *&blk, Cycles &lat,
++                PacketList &writebacks) override;
++
++  public:
++    explicit VictimCache(const VictimCacheParams &p);
++};
++
++} // namespace gem5
++
++#endif // __MEM_CACHE_VICTIM_CACHE_HH__
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 949250b39ebb58551074a28eaffd2eb76f9dc6ca Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:49:37 -0500
+Subject: [PATCH 11/13] scripts: collect custom victim cache statistics
+
+---
+ scripts/ece401/run_conflict_sweep.py | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/ece401/run_conflict_sweep.py b/scripts/ece401/run_conflict_sweep.py
+index d1a5b166ae..8d533e1648 100755
+--- a/scripts/ece401/run_conflict_sweep.py
++++ b/scripts/ece401/run_conflict_sweep.py
+@@ -97,13 +97,20 @@ def collect_results(
+         ),
+         "victim_hits": read_stat(
+             stats_file,
+-            "system.victim_cache.overallHits::total",
++            "system.victim_cache.victimHits",
+         ),
+         "victim_misses": read_stat(
+             stats_file,
+-            "system.victim_cache.overallMisses::total",
++            "system.victim_cache.victimMisses",
+         ),
+-        "memory_bus_packets": read_stat(
++        "victim_insertions": read_stat(
++            stats_file,
++            "system.victim_cache.insertions",
++        ),
++        "victim_swaps": read_stat(
++            stats_file,
++            "system.victim_cache.swaps",
++        ),        "memory_bus_packets": read_stat(
+             stats_file,
+             "system.membus.pktCount::total",
+         ),
+@@ -164,6 +171,8 @@ def write_csv(rows):
+         "l1_dcache_misses",
+         "victim_hits",
+         "victim_misses",
++        "victim_insertions",
++        "victim_swaps",
+         "memory_bus_packets",
+     ]
+ 
+-- 
+2.54.0 (Apple Git-157)
+
+
+From 18e743c0d1cba8bc0d60559cbd7ee44e71037757 Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 22:53:52 -0500
+Subject: [PATCH 12/13] scripts: plot Jouppi Figure 3-5 reproduction
+
+---
+ scripts/ece401/plot_conflict_sweep.py | 92 ++++++++++++++++++++++++++-
+ 1 file changed, 91 insertions(+), 1 deletion(-)
+
+diff --git a/scripts/ece401/plot_conflict_sweep.py b/scripts/ece401/plot_conflict_sweep.py
+index 551b34593b..e2c157fa78 100755
+--- a/scripts/ece401/plot_conflict_sweep.py
++++ b/scripts/ece401/plot_conflict_sweep.py
+@@ -19,6 +19,16 @@ CSV_FILE = RESULTS_DIRECTORY / "summary.csv"
+ 
+ PNG_FILE = RESULTS_DIRECTORY / "victim_cache_sweep.png"
+ PDF_FILE = RESULTS_DIRECTORY / "victim_cache_sweep.pdf"
++REPRODUCTION_PNG_FILE = (
++    RESULTS_DIRECTORY
++    / "jouppi_figure_3_5_reproduction.png"
++)
++
++REPRODUCTION_PDF_FILE = (
++    RESULTS_DIRECTORY
++    / "jouppi_figure_3_5_reproduction.pdf"
++)
++
+ 
+ ENTRY_COUNTS = [0, 1, 2, 4, 8]
+ ENTRY_LABELS = ["Baseline", "1", "2", "4", "8"]
+@@ -189,6 +199,78 @@ def plot_results(grouped_rows):
+         bbox_inches="tight",
+     )
+ 
++def plot_conflict_miss_removal(grouped_rows):
++    figure, axis = plt.subplots(
++        figsize=(7.5, 5.5),
++    )
++
++    victim_entry_counts = ENTRY_COUNTS[1:]
++
++    for block_count in sorted(grouped_rows):
++        rows_by_entry = grouped_rows[block_count]
++
++        conflict_misses = (
++            rows_by_entry[0]["l1_dcache_misses"]
++            - block_count
++        )
++
++        percentages_removed = [
++            100.0
++            * rows_by_entry[entry_count]["victim_hits"]
++            / conflict_misses
++            for entry_count in victim_entry_counts
++        ]
++
++        axis.plot(
++            victim_entry_counts,
++            percentages_removed,
++            marker="o",
++            linewidth=2,
++            markersize=7,
++            label=f"{block_count} conflicting blocks",
++        )
++
++    axis.set_title(
++        "Reproduction of Jouppi (1990) Figure 3-5 Trend",
++        fontweight="bold",
++    )
++    axis.set_xlabel("Number of entries in victim cache")
++    axis.set_ylabel("Conflict misses removed (%)")
++    axis.set_xticks(victim_entry_counts)
++    axis.set_ylim(-2, 105)
++    axis.grid(
++        True,
++        linestyle=":",
++        alpha=0.6,
++    )
++    axis.legend(
++        title="Synthetic working set",
++        fontsize=9,
++    )
++
++    figure.text(
++        0.5,
++        0.01,
++        "4 KiB direct-mapped L1D, 16 B lines; "
++        "cyclic same-index conflict sets",
++        ha="center",
++        fontsize=9,
++    )
++
++    figure.tight_layout(
++        rect=(0, 0.04, 1, 1)
++    )
++
++    figure.savefig(
++        REPRODUCTION_PNG_FILE,
++        dpi=200,
++        bbox_inches="tight",
++    )
++    figure.savefig(
++        REPRODUCTION_PDF_FILE,
++        bbox_inches="tight",
++    )
++
+ 
+ def main():
+     if not CSV_FILE.exists():
+@@ -200,10 +282,18 @@ def main():
+     grouped_rows = read_results()
+     validate_results(grouped_rows)
+     plot_results(grouped_rows)
++    plot_conflict_miss_removal(grouped_rows)
+ 
+     print(f"PNG written to: {PNG_FILE}")
+     print(f"PDF written to: {PDF_FILE}")
+-
++    print(
++        "Reproduction PNG written to: "
++        f"{REPRODUCTION_PNG_FILE}"
++    )
++    print(
++        "Reproduction PDF written to: "
++        f"{REPRODUCTION_PDF_FILE}"
++    )
+ 
+ if __name__ == "__main__":
+     main()
+-- 
+2.54.0 (Apple Git-157)
+
+
+From d222967c827e39553693d1d5cd27109019774fba Mon Sep 17 00:00:00 2001
+From: AaronLi <aaronli@AaronLideMacBook-Pro.local>
+Date: Sun, 22 Nov 2026 23:02:36 -0500
+Subject: [PATCH 13/13] docs: add ECE 401 project reproduction guide
+
+---
+ README.md        |   9 ++
+ README_ECE401.md | 291 +++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 300 insertions(+)
+ create mode 100644 README_ECE401.md
+
+diff --git a/README.md b/README.md
+index c17536456b..fd50ff8802 100644
+--- a/README.md
++++ b/README.md
+@@ -1,5 +1,14 @@
+ # The gem5 Simulator
+ 
++## ECE 401 Fall 2026 Project
++
++This fork contains a custom RISC-V victim-cache implementation inspired
++by Jouppi (ISCA 1990). See the
++[ECE 401 project README](README_ECE401.md) for build instructions,
++verification tests, experiment commands, and results.
++
++---
++
+ This is the repository for the gem5 simulator. It contains the full source code
+ for the simulator and all tests and regressions.
+ 
+diff --git a/README_ECE401.md b/README_ECE401.md
+new file mode 100644
+index 0000000000..74c628ef65
+--- /dev/null
++++ b/README_ECE401.md
+@@ -0,0 +1,291 @@
++# ECE 401 Victim Cache Project
++
++## Project Overview
++
++This project reproduces the central victim-cache idea from:
++
++Norman P. Jouppi, “Improving Direct-Mapped Cache Performance by the
++Addition of a Small Fully-Associative Cache and Prefetch Buffers,”
++Proceedings of the 17th Annual International Symposium on Computer
++Architecture (ISCA), 1990.
++
++The implementation adds a custom C++ `VictimCache` SimObject to gem5.
++It is placed between a direct-mapped L1 cache and the memory bus. Blocks
++displaced from L1 are inserted into the fully-associative victim cache.
++When an L1 miss hits in the victim cache, ownership is transferred back
++to L1, implementing an exclusive swap.
++
++This is not only a configuration of the built-in cache. The project adds
++a dedicated gem5 cache component, strict exclusivity validation, and
++victim-cache-specific statistics.
++
++## Implemented Features
++
++- RV64 gem5 syscall-emulation baseline.
++- `RiscvTimingSimpleCPU` running at 1 GHz.
++- Separate 4 KiB direct-mapped L1 instruction and data caches.
++- 16-byte cache lines, matching Jouppi’s baseline.
++- Configurable 1, 2, 4, or 8-entry fully-associative victim cache.
++- Clean and dirty displaced-block handling.
++- Strict validation that a victim hit transfers the block out of the
++  victim cache.
++- Custom statistics:
++  - `victimHits`
++  - `victimMisses`
++  - `insertions`
++  - `swaps`
++- Targeted clean, dirty, and configurable conflict-set workloads.
++- Automated parameter sweep and CSV generation.
++- Automated performance and Figure 3-5 trend plots.
++
++## Tested Environment
++
++- Apple Silicon MacBook Pro
++- macOS
++- 10 CPU cores
++- 24 GiB memory
++- gem5 26.0.0.0
++- Base gem5 commit:
++  `9d368896ce119c17e1289dcbb18f33624724b843`
++- Apple Clang 21.0.0
++- SCons 4.11.1
++- RISC-V GCC 16.2.0
++
++## Install Dependencies on Apple Silicon macOS
++
++Install Homebrew first if it is not already installed. Then install the
++required packages:
++
++```bash
++brew install \
++    scons \
++    m4 \
++    protobuf \
++    python@3.15 \
++    riscv64-elf-binutils \
++    riscv64-elf-gcc
++
++```
++
++Confirm the required tools:
++
++```bash
++clang --version
++python3 --version
++scons --version
++m4 --version
++protoc --version
++riscv64-elf-gcc --version
++```
++
++## Build gem5
++
++From the root of the gem5 repository:
++
++```bash
++scons build/RISCV/gem5.opt -j6
++```
++
++The completed simulator is:
++
++```text
++build/RISCV/gem5.opt
++```
++
++Warnings about KVM, Capstone, HDF5, libpng, or tcmalloc do not prevent
++the RISC-V syscall-emulation experiments used by this project.
++
++## Run the Automated Conflict Sweep
++
++The experiment script compiles four RISC-V conflict workloads and runs
++the baseline plus 1, 2, 4, and 8-entry victim-cache configurations:
++
++```bash
++python3 scripts/ece401/run_conflict_sweep.py
++```
++
++The script evaluates cyclic same-index working sets containing 2, 3, 5,
++and 9 conflicting blocks. It performs 20 gem5 simulations in total.
++
++The generated CSV file is:
++
++```text
++results/ece401_conflict_sweep/summary.csv
++```
++
++The `results/` directory and compiled workload binaries are intentionally
++ignored by Git because they can be regenerated.
++
++## Generate the Plots
++
++Create an isolated Python environment and install Matplotlib:
++
++```bash
++python3 -m venv .venv
++.venv/bin/python -m pip install matplotlib
++```
++
++Generate the plots:
++
++```bash
++.venv/bin/python scripts/ece401/plot_conflict_sweep.py
++```
++
++The generated plots are:
++
++```text
++results/ece401_conflict_sweep/victim_cache_sweep.png
++results/ece401_conflict_sweep/victim_cache_sweep.pdf
++results/ece401_conflict_sweep/jouppi_figure_3_5_reproduction.png
++results/ece401_conflict_sweep/jouppi_figure_3_5_reproduction.pdf
++```
++
++The Figure 3-5 reproduction plots the percentage of synthetic conflict
++misses removed as the victim-cache entry count increases.
++
++## Focused Verification Tests
++
++### Clean Conflict Test
++
++Compile:
++
++```bash
++riscv64-elf-gcc \
++    -march=rv64gc \
++    -mabi=lp64d \
++    -O2 \
++    -nostdlib \
++    -static \
++    -msmall-data-limit=0 \
++    -fno-pic \
++    -Wl,--no-relax \
++    -Wl,-e,_start \
++    -Wl,-Ttext=0x10000 \
++    -o workloads/ece401/conflict_test \
++    workloads/ece401/conflict_test.c
++```
++
++Run the baseline:
++
++```bash
++./build/RISCV/gem5.opt \
++    -d results/baseline_conflict \
++    configs/ece401/baseline_riscv.py \
++    workloads/ece401/conflict_test
++```
++
++Run the 1-entry victim cache:
++
++```bash
++./build/RISCV/gem5.opt \
++    -d results/victim1_conflict \
++    configs/ece401/victim_riscv.py \
++    workloads/ece401/conflict_test \
++    --victim-entries 1
++```
++
++### Dirty Conflict Test
++
++Compile:
++
++```bash
++riscv64-elf-gcc \
++    -march=rv64gc \
++    -mabi=lp64d \
++    -O2 \
++    -nostdlib \
++    -static \
++    -msmall-data-limit=0 \
++    -fno-pic \
++    -Wl,--no-relax \
++    -Wl,-e,_start \
++    -Wl,-Ttext=0x10000 \
++    -o workloads/ece401/conflict_write_test \
++    workloads/ece401/conflict_write_test.c
++```
++
++Run:
++
++```bash
++./build/RISCV/gem5.opt \
++    -d results/victim1_conflict_write \
++    configs/ece401/victim_riscv.py \
++    workloads/ece401/conflict_write_test \
++    --victim-entries 1
++```
++
++Inspect the custom statistics:
++
++```bash
++grep -E \
++"victimHits|victimMisses|insertions|swaps" \
++results/victim1_conflict_write/stats.txt
++```
++
++## Source Changes
++
++The project-specific implementation is contained in:
++
++- `src/mem/cache/victim_cache.hh`
++  - Defines the custom C++ victim-cache component and statistics.
++- `src/mem/cache/victim_cache.cc`
++  - Enforces full associativity and exclusive transfer behavior.
++  - Counts hits, misses, insertions, and swaps.
++- `src/mem/cache/Cache.py`
++  - Registers the `VictimCache` SimObject.
++- `src/mem/cache/SConscript`
++  - Adds the component to the gem5 build.
++- `configs/ece401/caches.py`
++  - Defines the L1 and ECE 401 victim-cache configuration classes.
++- `configs/ece401/baseline_riscv.py`
++  - Defines the matched RISC-V baseline.
++- `configs/ece401/victim_riscv.py`
++  - Defines the modified system and the `--victim-entries` option.
++- `workloads/ece401/`
++  - Contains focused clean, dirty, and configurable conflict workloads.
++- `scripts/ece401/`
++  - Contains the experiment and plotting scripts.
++
++## Key Directed-Test Results
++
++| Conflict blocks | Required entries | Baseline cycles | Victim-cache cycles | Speedup |
++|---:|---:|---:|---:|---:|
++| 2 | 1 | 2,273,339 | 320,383 | 7.10x |
++| 3 | 2 | 3,385,430 | 460,506 | 7.35x |
++| 5 | 4 | 6,279,341 | 1,360,559 | 4.62x |
++| 9 | 8 | 11,212,232 | 2,400,787 | 4.67x |
++
++When the victim cache is large enough, nearly all non-compulsory
++same-index conflict misses are removed. When it is too small, it can
++produce no hits and slightly reduce performance because of the added
++lookup latency.
++
++## Relationship to Jouppi Figure 3-5
++
++The project reproduces the central trend of Jouppi Figure 3-5: additional
++victim-cache entries remove conflicts involving progressively larger
++sets of blocks.
++
++The numerical values are not expected to match the 1990 paper exactly.
++The paper used six long application traces and a different processor and
++memory hierarchy. This project uses RV64 gem5 execution and deterministic
++synthetic conflict sets. Therefore, the synthetic results form sharp
++capacity thresholds, while the original benchmark curves improve more
++gradually.
++
++## Repository
++
++The final repository URL will be added here before submission:
++
++```text
++TODO: add team repository URL
++
++```
++
++## Team Contributions
++
++Complete this section before submission:
++
++- Team member 1: TODO
++- Team member 2: TODO
++- Team member 3: TODO
+-- 
+2.54.0 (Apple Git-157)
+

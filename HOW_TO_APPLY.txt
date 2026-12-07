@@ -1,0 +1,69 @@
+ECE 401 Victim Cache Project - Sharing Instructions
+
+This package contains:
+
+1. ece401-victim-cache.patch
+   All project Git commits, including:
+   - custom C++ VictimCache SimObject
+   - baseline and victim-cache configurations
+   - clean, dirty, and conflict-set workloads
+   - automated sweep and plotting scripts
+   - project README
+
+2. summary.csv
+   Results from the 20-run conflict sweep.
+
+3. victim_cache_sweep.png and .pdf
+   Performance and memory-traffic plots.
+
+4. jouppi_figure_3_5_reproduction.png and .pdf
+   Reproduction of the central Figure 3-5 trend.
+
+5. README_ECE401.md
+   Build, test, and reproduction instructions.
+
+
+HOW TO APPLY THE CODE PATCH
+
+Use a clean gem5 repository.
+
+1. Enter the repository:
+
+   cd /path/to/gem5
+
+2. Confirm that there are no uncommitted changes:
+
+   git status --short
+
+   This command should print nothing.
+
+3. Check out the exact base gem5 commit:
+
+   git checkout 9d368896ce119c17e1289dcbb18f33624724b843
+
+4. Create the project branch:
+
+   git switch -c ece401-victim-cache
+
+5. Apply all project commits:
+
+   git am /path/to/ece401-victim-cache.patch
+
+6. Build gem5:
+
+   scons build/RISCV/gem5.opt -j6
+
+7. Run the automated experiment:
+
+   python3 scripts/ece401/run_conflict_sweep.py
+
+8. See README_ECE401.md for dependency installation,
+   focused verification tests, plots, and expected results.
+
+
+If git am reports a conflict, do not force or delete files.
+Cancel the incomplete application with:
+
+   git am --abort
+
+Then contact Aaron and send the full error message.
